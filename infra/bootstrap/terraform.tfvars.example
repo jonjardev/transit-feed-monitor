@@ -1,0 +1,4 @@
+project_id           = "your-project"
+state_bucket         = "your-project-tfstate"
+billing_account      = "000000-000000-000000"
+github_repository_id = "123456789"

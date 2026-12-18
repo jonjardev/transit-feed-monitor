@@ -1,0 +1,13 @@
+.terraform/
+# Stacks commit their lock files; shared modules leave versions to the caller.
+infra/modules/**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+crash.log
+__pycache__/
+.pytest_cache/
+.venv/
+.env
+.DS_Store

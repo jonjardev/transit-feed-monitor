@@ -1,0 +1,5 @@
+flask
+google-cloud-firestore
+gtfs-realtime-bindings
+gunicorn
+requests

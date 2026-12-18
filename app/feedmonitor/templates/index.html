@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="60">
+  <title>Transit feed monitor</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; }
+    .scroll { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: .6rem .75rem .6rem 0; border-bottom: 1px solid #8886; }
+    td { font-variant-numeric: tabular-nums; }
+    .fresh { color: light-dark(#17692f, #6fd58c); }
+    .stale, .error { color: light-dark(#a82215, #ff9b8f); }
+    footer { margin-top: 2rem; font-size: .875rem; }
+  </style>
+</head>
+<body>
+  <h1>Is Montreal’s real-time bus data fresh?</h1>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Feed</th><th>Status</th><th>Age when checked</th><th>Entries</th></tr></thead>
+      <tbody>
+      {% for feed in feeds %}
+        <tr>
+          <td>{{ feed.feed.replace("_", " ").capitalize() }}</td>
+          <td><strong class="{{ feed.status }}">{{ feed.status.capitalize() }}</strong>{% if feed.error %} ({{ feed.error }}){% endif %}</td>
+          <td>{% if feed.age_seconds is defined and feed.age_seconds is not none %}{{ feed.age_seconds }} s{% else %}–{% endif %}</td>
+          <td>{% if feed.entity_count is defined and feed.entity_count is not none %}{{ feed.entity_count }}{% else %}–{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p>Feeds are checked every 5 minutes and count as stale when their data is more than {{ stale_after }} seconds old. <a href="/api/status">View as JSON</a></p>
+  <footer>Data: Société de transport de Montréal (STM), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. This is an independent project, not affiliated with STM.</footer>
+</body>
+</html>

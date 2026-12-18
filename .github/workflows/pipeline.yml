@@ -1,0 +1,131 @@
+name: Pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TERRAFORM_VERSION: 1.17.3
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+      - run: docker build --tag app .
+      - name: Check that the image starts
+        run: docker run --rm app python -c "import feedmonitor.store, feedmonitor.web"
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: terraform fmt -check -recursive infra
+      - name: Validate and test
+        run: |
+          terraform -chdir=infra/bootstrap init -backend=false -lockfile=readonly
+          terraform -chdir=infra/live init -backend=false -lockfile=readonly
+          terraform -chdir=infra/modules/service init -backend=false
+          for dir in bootstrap live modules/service; do
+            terraform -chdir="infra/$dir" validate
+            terraform -chdir="infra/$dir" test
+          done
+      - name: Scan for misconfiguration
+        run: |
+          pip install checkov==3.1.47
+          checkov --directory infra --framework terraform --compact --quiet
+
+  # Skipped until GCP is set up, and for forks and Dependabot, which can't sign in.
+  plan:
+    needs: [app, terraform]
+    if: >-
+      vars.GCP_PROJECT_ID != '' && github.actor != 'dependabot[bot]' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+      TF_VAR_region: ${{ vars.GCP_REGION }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      TF_VAR_repository_url: ${{ github.server_url }}/${{ github.repository }}
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.PLAN_WIF_PROVIDER }}
+          service_account: ${{ vars.PLAN_SERVICE_ACCOUNT }}
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: scripts/plan-live.sh
+
+  # The "production" environment holds this job until someone approves it.
+  apply:
+    needs: plan
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+      TF_VAR_region: ${{ vars.GCP_REGION }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      TF_VAR_repository_url: ${{ github.server_url }}/${{ github.repository }}
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.APPLY_WIF_PROVIDER }}
+          service_account: ${{ vars.APPLY_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Build and push the image
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          image="$REGISTRY/$TF_VAR_project_id/transit-feed-monitor/app"
+          tag="$image:$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          echo "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://$REGISTRY"
+          docker buildx build --provenance=false --tag "$tag" --push --metadata-file build.json app
+          echo "TF_VAR_image=$image@$(jq -er '."containerimage.digest"' build.json)" >> "$GITHUB_ENV"
+      - run: terraform -chdir=infra/live init -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
+      - run: terraform -chdir=infra/live apply -auto-approve
+      - name: Check that the API responds
+        run: |
+          url="$(terraform -chdir=infra/live output -raw url)"
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/api/status"
