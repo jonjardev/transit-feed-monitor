@@ -129,6 +129,12 @@ terraform -chdir=infra/bootstrap plan -out=bootstrap.tfplan
 terraform -chdir=infra/bootstrap apply bootstrap.tfplan
 ```
 
+Then create the empty state for the `live` stack. CI's plan identity is read-only, so it can't do this itself.
+
+```bash
+terraform -chdir=infra/live init -backend-config="bucket=$BUCKET"
+```
+
 The budget is an email alert and does not stop spending. Applying with the default settings should add nothing to your bill while the project is idle.
 
 **6. Add the STM key.** Paste it when the command waits for input; it won't be shown, and it never enters Terraform state.
