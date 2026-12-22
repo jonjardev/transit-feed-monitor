@@ -47,32 +47,34 @@ resource "google_monitoring_dashboard" "main" {
     mosaicLayout = {
       columns = 48
       tiles = [
-        for i, chart in local.charts : {
-          xPos   = (i % 2) * 24
-          yPos   = floor(i / 2) * 16
-          width  = 24
-          height = 16
-          widget = {
-            title = chart.title
-            xyChart = {
-              dataSets = [{
-                plotType = chart.plot
-                timeSeriesQuery = {
-                  timeSeriesFilter = {
-                    filter = chart.filter
-                    aggregation = {
-                      alignmentPeriod    = "300s"
-                      perSeriesAligner   = chart.aligner
-                      crossSeriesReducer = chart.reducer
-                      groupByFields      = chart.group_by
+        # The API drops zeros and empty lists, and fills in the axis. Matching that here
+        # keeps the drift check from reporting a change that nobody made.
+        for i, chart in local.charts : merge(
+          i % 2 == 0 ? {} : { xPos = 24 },
+          i < 2 ? {} : { yPos = floor(i / 2) * 16 },
+          {
+            width  = 24
+            height = 16
+            widget = {
+              title = chart.title
+              xyChart = merge({
+                dataSets = [{
+                  plotType   = chart.plot
+                  targetAxis = "Y1"
+                  timeSeriesQuery = {
+                    timeSeriesFilter = {
+                      filter = chart.filter
+                      aggregation = merge({
+                        alignmentPeriod    = "300s"
+                        perSeriesAligner   = chart.aligner
+                        crossSeriesReducer = chart.reducer
+                      }, length(chart.group_by) == 0 ? {} : { groupByFields = chart.group_by })
                     }
                   }
-                }
-              }]
-              thresholds = chart.threshold == null ? [] : [{ value = chart.threshold }]
+                }]
+              }, chart.threshold == null ? {} : { thresholds = [{ value = chart.threshold }] })
             }
-          }
-        }
+        })
       ]
     }
   })
