@@ -84,40 +84,82 @@ done
 
 ## Deploy your own
 
-You need Terraform 1.17, the `gcloud` CLI, a GCP project with billing, permission to create budgets, and an API key for STM's GTFS-realtime feeds from the [STM developer portal](https://portail.developpeurs.stm.info/apihub/).
+### What you need
 
-**1. Create the GitHub repository** and note its numeric ID, shown as `id` at `https://api.github.com/repos/OWNER/REPO`.
+- A Google account and a **GCP project used only for this**, with billing enabled (the next section covers setup). New accounts get free-trial credit.
+- **Owner** on the project, and permission to create budgets on its billing account (billing administrator).
+- A free API key for STM's GTFS-realtime feeds from the [STM developer portal](https://portail.developpeurs.stm.info/apihub/). Create an account, add the GTFS-realtime APIs to your list, accept the terms and generate a key.
+- [Terraform](https://developer.hashicorp.com/terraform/install) 1.17, the [`gcloud` CLI](https://cloud.google.com/sdk/docs/install) and the [`gh` CLI](https://cli.github.com/), or the equivalent in a browser.
 
-**2. In the repository settings, create an environment named `production`.** Add yourself as a required reviewer and limit it to the `main` branch. Do this first: GitHub creates missing environments without any protection.
+### Set up Google Cloud
 
-**3. Sign in and create the state bucket.** Bucket names are global, so choose your own.
+**1. Create the project.** In the [Cloud console](https://console.cloud.google.com/projectcreate), create a new project and link a billing account. The project ID can't be changed later, and it ends up in service account addresses and the state bucket name. A personal account has no organization, and that is fine. If you do have one, make sure no policy blocks public Cloud Run access (`constraints/iam.allowedPolicyMemberDomains`) or the Montreal region (`constraints/gcp.resourceLocations`).
+
+**2. Sign in twice.** The first sign-in is for `gcloud`, and the second gives Terraform its own credentials.
 
 ```bash
-export PROJECT=your-project BUCKET=your-project-tfstate REGION=northamerica-northeast1
 gcloud auth login
 gcloud auth application-default login
+```
+
+**3. Check the project.** Confirm that billing is on, that you are an owner and that Firestore has no database yet. Terraform expects to create the `(default)` database itself.
+
+```bash
+export PROJECT=your-project-id REGION=northamerica-northeast1
+gcloud projects describe "$PROJECT" --format='value(projectId,lifecycleState)'
+gcloud billing projects describe "$PROJECT" --format='value(billingEnabled,billingAccountName)'
+gcloud billing accounts list
+```
+
+Note the billing account ID, which looks like `012345-6789AB-CDEF01`. Firestore's location can't be changed once the database exists, so choose the region now.
+
+**4. Create the state bucket.** Bucket names are global, so pick your own. Terraform adopts this bucket later and turns on versioning.
+
+```bash
+export BUCKET="$PROJECT-tfstate"
 gcloud services enable cloudresourcemanager.googleapis.com serviceusage.googleapis.com storage.googleapis.com --project "$PROJECT"
 gcloud storage buckets create "gs://$BUCKET" --project "$PROJECT" --location "$REGION" --uniform-bucket-level-access --public-access-prevention
 ```
 
-**4. Apply the bootstrap stack.** Copy `infra/bootstrap/terraform.tfvars.example` to `terraform.tfvars` in the same folder, fill it in, then run:
+**5. Apply the bootstrap stack.** It enables the other APIs and creates the service accounts, the GitHub sign-in setup, the Firestore database, an empty secret, the image registry and a budget alert. Copy `infra/bootstrap/terraform.tfvars.example` to `terraform.tfvars` in the same folder and fill it in. Git ignores that file. You need the numeric ID of your GitHub repository, shown as `id` at `https://api.github.com/repos/OWNER/REPO`. Then read the plan before you apply it.
 
 ```bash
 terraform -chdir=infra/bootstrap init -backend-config="bucket=$BUCKET"
-terraform -chdir=infra/bootstrap apply
+terraform -chdir=infra/bootstrap plan -out=bootstrap.tfplan
+terraform -chdir=infra/bootstrap apply bootstrap.tfplan
 ```
 
-**5. Add the STM key.** Paste it when the command waits for input; it won't be shown.
+The budget is an email alert and does not stop spending. Applying with the default settings should add nothing to your bill while the project is idle.
+
+**6. Add the STM key.** Paste it when the command waits for input; it won't be shown, and it never enters Terraform state.
 
 ```bash
 read -rs STM_KEY && printf %s "$STM_KEY" | gcloud secrets versions add stm-api-key --project "$PROJECT" --data-file=-
 ```
 
-**6. Configure GitHub Actions.** Add each value from the `github_variables` output as a repository variable, and your email as a repository secret named `ALERT_EMAIL`.
+### Set up GitHub
 
-**7. Run the pipeline on `main`** and approve the deploy. If the first run says it can't find a metric, wait 10 minutes and re-run it: new log-based metrics take time to become available to alerts.
+**7. Create the `production` environment first.** Add yourself as a required reviewer and limit it to the `main` branch. GitHub creates missing environments without any protection, so do this before the pipeline holds any cloud settings.
 
-To remove everything, run `terraform destroy` in `infra/live`, then in `infra/bootstrap`. The state bucket is protected, so remove that protection or delete the bucket separately.
+**8. Add the repository variables and secret.** Print the values with `terraform -chdir=infra/bootstrap output github_variables` and add each one as a repository variable. Add the address that should receive alerts as a repository secret named `ALERT_EMAIL`.
+
+Until the variables exist, the plan, deploy and drift jobs skip themselves. Once they exist, each of them needs the secret and a stored STM key.
+
+### Deploy and check
+
+**9. Run the pipeline on `main`** and approve the deploy when it waits for you. It builds the image, applies the `live` stack and calls the API.
+
+**10. Check the result.** Open the URL from `terraform -chdir=infra/live output url`, which is the status page. To run a check without waiting for the schedule:
+
+```bash
+gcloud scheduler jobs run check-feeds --project "$PROJECT" --location "$REGION"
+```
+
+If the first run says it can't find a metric, wait 10 minutes and re-run it: new log-based metrics take time to become available to alerts. Permission errors on a first deploy usually name the missing role. Fix them in `infra/bootstrap`, which a person applies, and not in `live`.
+
+### Remove everything
+
+Run `terraform destroy` in `infra/live`, then in `infra/bootstrap`. The state bucket is protected, so remove that protection or delete the bucket separately. To remove every resource at once, delete the project. Google keeps a deleted project for 30 days. Revoke the local sign-ins with `gcloud auth revoke` and `gcloud auth application-default revoke`.
 
 ## Data credit
 
